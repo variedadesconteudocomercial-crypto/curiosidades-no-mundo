@@ -6,12 +6,13 @@ Faz o mesmo que os workflows do n8n (Principal + Content + Media + Publish):
   3. gera a narracao com o Gemini TTS
   4. escolhe clipes no Pixabay que mostrem o assunto
   5. monta o video (render.py: FFmpeg + legendas com Whisper)
-  6. envia ao YouTube (privado) e salva uma copia no Google Drive
+  6. envia ao YouTube (privado)
   7. atualiza a linha da planilha e grava uma linha na aba logs
+  8. se a fila de pendentes estiver baixa, pede ao Gemini novas curiosidades e anexa na planilha
 
 Segredos (Settings > Secrets and variables > Actions):
   GEMINI_API_KEY, PIXABAY_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-  GOOGLE_REFRESH_TOKEN (planilha + Drive) e GOOGLE_REFRESH_TOKEN_YOUTUBE (envio ao YouTube)
+  GOOGLE_REFRESH_TOKEN (planilha) e GOOGLE_REFRESH_TOKEN_YOUTUBE (envio ao YouTube)
 """
 import base64
 import collections
@@ -32,6 +33,8 @@ PLANILHA = os.environ.get("SHEET_ID", "1szV7XkdVgLtLf3MbO_u3CazfbN5f5At8l6e314PT
 ABA_BASE = "curiosidades_base"
 ABA_LOGS = "logs"
 MAX_TENTATIVAS = 3
+FILA_MINIMA = 30      # abaixo disso o Gemini cria novas curiosidades
+NOVAS_POR_VEZ = 40
 PRIVACIDADE = os.environ.get("PRIVACY_STATUS", "private")
 
 MODELOS_TEXTO = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
@@ -169,14 +172,10 @@ class Google:
                       data=f, timeout=900, tentativas=1)
         return r.json()["id"]
 
-    def salvar_drive(self, arquivo, nome):
-        meta = {"name": nome, "mimeType": "video/mp4"}
-        r = pedir("POST", "https://www.googleapis.com/upload/drive/v3/files",
-                  params={"uploadType": "resumable"},
-                  headers={**self.h, "X-Upload-Content-Type": "video/mp4"}, json=meta)
-        with open(arquivo, "rb") as f:
-            pedir("PUT", r.headers["Location"], headers={"Content-Type": "video/mp4"}, data=f,
-                  timeout=900, tentativas=1)
+    def anexar_varias(self, aba, linhas):
+        url = f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values/{aba}!A1:append"
+        pedir("POST", url, headers=self.h, params={"valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS"},
+              json={"values": linhas})
 
 
 # ---------------------------------------------------------------- Gemini
@@ -348,6 +347,96 @@ def escolher_clipes(termos, assunto, duracao):
     return [c["url"] for c in escolhidos]
 
 
+# ---------------------------------------------------------------- fila
+PROMPT_NOVAS = """Voce cria curiosidades curtas e VERDADEIRAS para videos do YouTube Shorts em portugues do Brasil.
+Regras:
+- Cada curiosidade e UMA frase afirmativa, de 6 a 20 palavras, surpreendente e facil de entender.
+- So fatos bem estabelecidos e verificaveis (nada de lendas, boatos, numeros duvidosos ou temas polemicos).
+- Assuntos que rendam boas imagens de video (animais, lugares, natureza, espaco, objetos).
+- Nao repita nem reformule nenhuma curiosidade da lista de existentes.
+- Use somente estas categorias: {categorias}. Distribua entre elas.
+Responda apenas com JSON: {{"curiosidades": [{{"categoria": "...", "texto_curiosidade": "..."}}]}}"""
+
+
+def normalizar(t):
+    t = str(t).lower()
+    for a, b in zip("áàâãéêíóôõúüç", "aaaaeeiooouuc"):
+        t = t.replace(a, b)
+    return re.sub(r"[^a-z0-9 ]", "", re.sub(r"\s+", " ", t)).strip()
+
+
+def pendentes(tabela, cab):
+    n = 0
+    for valores in tabela[1:]:
+        d = {c: (valores[j] if j < len(valores) else "") for j, c in enumerate(cab)}
+        try:
+            tent = int(float(d.get("tentativas") or 0))
+        except ValueError:
+            tent = 0
+        if str(d.get("status", "")).strip().lower() == "pendente" and tent < MAX_TENTATIVAS \
+                and str(d.get("texto_curiosidade", "")).strip():
+            n += 1
+    return n
+
+
+def reabastecer(g, tabela, cab):
+    fila = pendentes(tabela, cab)
+    if fila >= FILA_MINIMA:
+        log(f"fila: {fila} curiosidades pendentes")
+        return
+    i_txt, i_cat, i_id = cab.index("texto_curiosidade"), cab.index("categoria"), cab.index("id")
+    existentes = [str(v[i_txt]) for v in tabela[1:] if len(v) > i_txt and str(v[i_txt]).strip()]
+    vistos = {normalizar(t) for t in existentes}
+    cats = collections.Counter(str(v[i_cat]).strip() for v in tabela[1:] if len(v) > i_cat and str(v[i_cat]).strip())
+    categorias = [c for c, _ in cats.most_common() if c != "Curiosidades"][:12] or ["Animais", "Espaço", "Ciência"]
+    ids = [int(float(v[i_id])) for v in tabela[1:] if len(v) > i_id and re.fullmatch(r"\d+(\.0)?", str(v[i_id]))]
+    prox = max(ids, default=0) + 1
+    log(f"fila baixa ({fila} pendentes): pedindo {NOVAS_POR_VEZ} curiosidades novas ao Gemini")
+
+    pedido = (f"Crie {NOVAS_POR_VEZ} curiosidades novas.\nCuriosidades que ja existem (nao repetir):\n"
+              + "\n".join("- " + t for t in existentes))
+    corpo = {
+        "systemInstruction": {"parts": [{"text": PROMPT_NOVAS.format(categorias=", ".join(categorias))}]},
+        "contents": [{"role": "user", "parts": [{"text": pedido}]}],
+        "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 16384, "temperature": 1.0},
+    }
+    ultimo = None
+    for modelo in MODELOS_TEXTO:
+        try:
+            r = pedir("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent",
+                      headers={"x-goog-api-key": env("GEMINI_API_KEY")}, json=corpo, tentativas=5, espera=5)
+            partes = (r.json().get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+            texto = "".join(p.get("text", "") for p in partes if not p.get("thought"))
+            texto = re.sub(r"^`{3}(?:json)?\s*|`{3}\s*$", "", texto.strip(), flags=re.I)
+            dados = json.loads(texto)
+            lista = dados.get("curiosidades", []) if isinstance(dados, dict) else dados
+            break
+        except (RuntimeError, ValueError, AttributeError) as e:
+            ultimo = e
+            log(f"{modelo} falhou ao criar curiosidades: {str(e)[:200]}")
+    else:
+        raise ultimo
+
+    novas = []
+    for item in lista if isinstance(lista, list) else []:
+        if not isinstance(item, dict):
+            continue
+        txt = " ".join(str(item.get("texto_curiosidade", "")).split())
+        cat = str(item.get("categoria", "")).strip()
+        n = normalizar(txt)
+        if not (5 <= len(txt.split()) <= 30) or n in vistos:
+            continue
+        vistos.add(n)
+        d = {"id": prox + len(novas), "categoria": cat if cat in categorias else categorias[0],
+             "texto_curiosidade": txt, "status": "pendente", "tentativas": 0, "atualizado_em": agora()}
+        novas.append([d.get(c, "") for c in cab])
+    if not novas:
+        raise RuntimeError("o Gemini nao devolveu curiosidades novas validas")
+    g.anexar_varias(ABA_BASE, novas)
+    tabela.extend(novas)
+    log(f"{len(novas)} curiosidades novas adicionadas na planilha (ids {prox} a {prox + len(novas) - 1})")
+
+
 # ---------------------------------------------------------------- planilha
 def agora():
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -359,6 +448,10 @@ def main():
     if not tabela:
         raise RuntimeError("planilha vazia")
     cab = [str(c).strip() for c in tabela[0]]
+    try:
+        reabastecer(g, tabela, cab)
+    except Exception as e:  # noqa: BLE001 - nao impede a publicacao
+        log(f"aviso: nao consegui criar novas curiosidades: {str(e)[:300]}")
     linha, numero = None, None
     for i, valores in enumerate(tabela[1:], start=2):
         d = {c: (valores[j] if j < len(valores) else "") for j, c in enumerate(cab)}
@@ -396,12 +489,6 @@ def main():
         vid = g.enviar_youtube(video, c["titulo"], descricao, c["tags"])
         url = "https://youtube.com/shorts/" + vid
         log(f"publicado: {url}")
-        try:
-            nome = re.sub(r'[\\/:*?"<>|]', "", c["titulo"])[:80]
-            g.salvar_drive(video, f"Short {linha.get('id')} - {nome}.mp4")
-            log("copia salva no Drive")
-        except Exception as e:  # noqa: BLE001 - a copia no Drive nao impede a publicacao
-            log(f"aviso: nao consegui salvar a copia no Drive: {str(e)[:200]}")
     except Exception as e:  # noqa: BLE001
         erro = f"{type(e).__name__}: {e}"[:500]
         log("ERRO: " + erro)
