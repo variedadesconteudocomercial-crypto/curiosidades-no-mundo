@@ -60,7 +60,7 @@ jobs:
           while read -r tag; do gh release delete "$tag" --cleanup-tag -y; done
 
       - name: Renderizar
-        run: python render.py
+        run: python render.py 2>&1 | tee render.log
 
       - name: Publicar video
         run: |
@@ -73,4 +73,6 @@ jobs:
         run: |
           gh release create "job-$JOB_ID" \
             --title "ERRO $JOB_ID" \
-            --notes "ERRO - veja ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true
+            --notes "ERRO - veja ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          $(tail -n 12 render.log 2>/dev/null)" || true
+
