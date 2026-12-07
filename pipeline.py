@@ -10,7 +10,8 @@ Faz o mesmo que os workflows do n8n (Principal + Content + Media + Publish):
   7. atualiza a linha da planilha e grava uma linha na aba logs
 
 Segredos (Settings > Secrets and variables > Actions):
-  GEMINI_API_KEY, PIXABAY_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN
+  GEMINI_API_KEY, PIXABAY_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
+  GOOGLE_REFRESH_TOKEN (planilha + Drive) e GOOGLE_REFRESH_TOKEN_YOUTUBE (envio ao YouTube)
 """
 import base64
 import collections
@@ -96,15 +97,22 @@ def pedir(metodo, url, tentativas=4, espera=5, aceitar=(), **kw):
 
 
 # ---------------------------------------------------------------- Google
+def token_google(refresh_token):
+    r = pedir("POST", "https://oauth2.googleapis.com/token", data={
+        "client_id": env("GOOGLE_CLIENT_ID"),
+        "client_secret": env("GOOGLE_CLIENT_SECRET"),
+        "refresh_token": refresh_token,
+        "grant_type": "refresh_token",
+    })
+    return {"Authorization": "Bearer " + r.json()["access_token"]}
+
+
 class Google:
+    # O Google nao deixa Drive e YouTube no mesmo login: um token para planilha+Drive, outro para o YouTube.
     def __init__(self):
-        r = pedir("POST", "https://oauth2.googleapis.com/token", data={
-            "client_id": env("GOOGLE_CLIENT_ID"),
-            "client_secret": env("GOOGLE_CLIENT_SECRET"),
-            "refresh_token": env("GOOGLE_REFRESH_TOKEN"),
-            "grant_type": "refresh_token",
-        })
-        self.h = {"Authorization": "Bearer " + r.json()["access_token"]}
+        self.h = token_google(env("GOOGLE_REFRESH_TOKEN"))
+        yt = os.environ.get("GOOGLE_REFRESH_TOKEN_YOUTUBE", "").strip()
+        self.h_yt = token_google(yt) if yt else self.h
 
     def ler(self, aba):
         url = f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values/{aba}"
@@ -130,10 +138,10 @@ class Google:
         tamanho = arquivo.stat().st_size
         r = pedir("POST", "https://www.googleapis.com/upload/youtube/v3/videos",
                   params={"uploadType": "resumable", "part": "snippet,status"},
-                  headers={**self.h, "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(tamanho)},
+                  headers={**self.h_yt, "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(tamanho)},
                   json=meta)
         with open(arquivo, "rb") as f:
-            r = pedir("PUT", r.headers["Location"], headers={**self.h, "Content-Type": "video/mp4"},
+            r = pedir("PUT", r.headers["Location"], headers={**self.h_yt, "Content-Type": "video/mp4"},
                       data=f, timeout=900, tentativas=1)
         return r.json()["id"]
 
