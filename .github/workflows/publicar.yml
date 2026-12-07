@@ -1,0 +1,59 @@
+name: publicar
+
+# Automacao completa (substitui o n8n): a cada 4 horas pega 1 linha pendente da planilha,
+# gera roteiro + narracao, monta o video, envia ao YouTube e atualiza a planilha.
+# Tambem pode ser rodado na mao: Actions > publicar > Run workflow.
+on:
+  schedule:
+    - cron: "17 */4 * * *"   # UTC: 01:17, 05:17, 09:17... (22:17, 02:17, 06:17... em Brasilia)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # para manter o agendamento ligado (o GitHub desliga apos 60 dias sem commits)
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Manter o agendamento ligado
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/publicar.yml/enable"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar ffmpeg e fonte
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-montserrat > /dev/null
+          fc-list | grep -i montserrat | head -1 || echo "Montserrat nao encontrada, usando fonte padrao"
+
+      - name: Instalar dependencias
+        run: pip install -q -r requirements.txt
+
+      - name: Cache do modelo Whisper
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-small-v1
+
+      - name: Gerar e publicar o video
+        run: python pipeline.py
