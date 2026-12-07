@@ -93,7 +93,8 @@ def pedir(metodo, url, tentativas=4, espera=5, aceitar=(), **kw):
             log(f"{url.split('?')[0]} respondeu {r.status_code}, tentando de novo ({n}/{tentativas})")
             time.sleep(espera * n)
             continue
-        raise RuntimeError(f"{url.split('?')[0]} respondeu {r.status_code}: {r.text[:300]}")
+        # numa linha so: o log do GitHub corta mensagens com varias linhas
+        raise RuntimeError(f"{url.split('?')[0]} respondeu {r.status_code}: {' '.join(r.text.split())[:500]}")
 
 
 # ---------------------------------------------------------------- Google
@@ -104,6 +105,7 @@ def token_google(refresh_token, nome):
         "refresh_token": refresh_token, "grant_type": "refresh_token",
     })
     if r.ok:
+        log(f"login Google ({nome}) ok, permissoes: {r.json().get('scope', '?')}")
         return {"Authorization": "Bearer " + r.json()["access_token"]}
     # diagnostico sem expor os valores: so formato e tamanho
     try:
