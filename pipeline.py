@@ -105,8 +105,9 @@ def token_google(refresh_token, nome):
         "refresh_token": refresh_token, "grant_type": "refresh_token",
     })
     if r.ok:
-        log(f"login Google ({nome}) ok, permissoes: {r.json().get('scope', '?')}")
-        return {"Authorization": "Bearer " + r.json()["access_token"]}
+        escopos = r.json().get("scope", "")
+        log(f"login Google ({nome}) ok, permissoes: {escopos}")
+        return {"Authorization": "Bearer " + r.json()["access_token"]}, escopos
     # diagnostico sem expor os valores: so formato e tamanho
     try:
         j = r.json()
@@ -122,10 +123,20 @@ def token_google(refresh_token, nome):
 
 class Google:
     # O Google nao deixa Drive e YouTube no mesmo login: um token para planilha+Drive, outro para o YouTube.
+    # Se os dois segredos estiverem trocados, cada token e usado onde tem permissao.
     def __init__(self):
-        self.h = token_google(env("GOOGLE_REFRESH_TOKEN"), "planilha")
+        tokens = [token_google(env("GOOGLE_REFRESH_TOKEN"), "GOOGLE_REFRESH_TOKEN")]
         yt = os.environ.get("GOOGLE_REFRESH_TOKEN_YOUTUBE", "").strip()
-        self.h_yt = token_google(yt, "youtube") if yt else self.h
+        if yt:
+            tokens.append(token_google(yt, "GOOGLE_REFRESH_TOKEN_YOUTUBE"))
+        achar = lambda escopo: next((h for h, esc in tokens if escopo in esc), None)
+        self.h, self.h_yt = achar("auth/spreadsheets"), achar("auth/youtube")
+        if not self.h:
+            raise RuntimeError("nenhum token tem permissao de planilha: refaca o Login 1 (Planilha + Drive) "
+                               "e salve o token em GOOGLE_REFRESH_TOKEN")
+        if not self.h_yt:
+            raise RuntimeError("nenhum token tem permissao do YouTube: refaca o Login 2 (YouTube) "
+                               "e salve o token em GOOGLE_REFRESH_TOKEN_YOUTUBE")
 
     def ler(self, aba):
         url = f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values/{aba}"
