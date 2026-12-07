@@ -97,22 +97,33 @@ def pedir(metodo, url, tentativas=4, espera=5, aceitar=(), **kw):
 
 
 # ---------------------------------------------------------------- Google
-def token_google(refresh_token):
-    r = pedir("POST", "https://oauth2.googleapis.com/token", data={
-        "client_id": env("GOOGLE_CLIENT_ID"),
-        "client_secret": env("GOOGLE_CLIENT_SECRET"),
-        "refresh_token": refresh_token,
-        "grant_type": "refresh_token",
+def token_google(refresh_token, nome):
+    cid, sec = env("GOOGLE_CLIENT_ID"), env("GOOGLE_CLIENT_SECRET")
+    r = pedir("POST", "https://oauth2.googleapis.com/token", aceitar=(400, 401, 403), data={
+        "client_id": cid, "client_secret": sec,
+        "refresh_token": refresh_token, "grant_type": "refresh_token",
     })
-    return {"Authorization": "Bearer " + r.json()["access_token"]}
+    if r.ok:
+        return {"Authorization": "Bearer " + r.json()["access_token"]}
+    # diagnostico sem expor os valores: so formato e tamanho
+    try:
+        j = r.json()
+        motivo = f"{j.get('error')} / {j.get('error_description')}"
+    except ValueError:
+        motivo = "resposta sem JSON"
+    raise RuntimeError(
+        f"login Google ({nome}) recusado: HTTP {r.status_code} {motivo}. "
+        f"CLIENT_ID formato ok={bool(re.fullmatch(r'\d+-[a-z0-9]+\.apps\.googleusercontent\.com', cid))} "
+        f"termina em {cid[-12:]!r}; CLIENT_SECRET comeca com GOCSPX={sec.startswith('GOCSPX-')} tamanho={len(sec)}; "
+        f"refresh token comeca com 1//={refresh_token.startswith('1//')} tamanho={len(refresh_token)}")
 
 
 class Google:
     # O Google nao deixa Drive e YouTube no mesmo login: um token para planilha+Drive, outro para o YouTube.
     def __init__(self):
-        self.h = token_google(env("GOOGLE_REFRESH_TOKEN"))
+        self.h = token_google(env("GOOGLE_REFRESH_TOKEN"), "planilha")
         yt = os.environ.get("GOOGLE_REFRESH_TOKEN_YOUTUBE", "").strip()
-        self.h_yt = token_google(yt) if yt else self.h
+        self.h_yt = token_google(yt, "youtube") if yt else self.h
 
     def ler(self, aba):
         url = f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values/{aba}"
