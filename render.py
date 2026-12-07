@@ -161,13 +161,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 def main():
     payload = json.loads(os.environ["PAYLOAD"])
-    clipes = [c for c in payload.get("clipes", []) if c]
-    duracao = float(payload["duracao"])
-    if len(clipes) < 2:
-        raise RuntimeError("payload sem clipes suficientes")
-    log(f"job {os.environ.get('JOB_ID')}: {len(clipes)} clipes, {duracao:.2f}s")
-
+    log(f"job {os.environ.get('JOB_ID')}")
     audio = baixar(payload["audio_url"], work / "narracao.audio")
+    montar(audio, payload.get("clipes", []), float(payload["duracao"]), payload.get("texto", ""))
+
+
+def montar(audio, clipes, duracao, texto=""):
+    """Gera out/video.mp4 a partir da narracao (arquivo local) e das URLs dos clipes."""
+    clipes = [c for c in clipes if c]
+    if len(clipes) < 2:
+        raise RuntimeError("clipes insuficientes para montar o video")
+    log(f"{len(clipes)} clipes, {duracao:.2f}s")
 
     # 1) Cada clipe vira um trecho 1080x1920 do mesmo tamanho (corta o centro, repete se for curto).
     por_clipe = duracao / len(clipes)
@@ -186,7 +190,7 @@ def main():
     lista.write_text("".join(f"file '{t.name}'\n" for t in trechos), encoding="utf-8")
 
     # 2) Legendas palavra por palavra a partir da propria narracao.
-    ass = legendas(audio, payload.get("texto", ""), duracao)
+    ass = legendas(audio, texto, duracao)
 
     # 3) Junta os trechos, coloca a narracao e queima as legendas.
     log("montando o video final")
@@ -203,6 +207,7 @@ def main():
     ])
     tamanho = (out / "video.mp4").stat().st_size / 1e6
     log(f"pronto: out/video.mp4 ({tamanho:.1f} MB)")
+    return out / "video.mp4"
 
 
 if __name__ == "__main__":
