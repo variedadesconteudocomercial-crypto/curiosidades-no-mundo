@@ -26,6 +26,7 @@ jobs:
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+      GOOGLE_REFRESH_TOKEN_YOUTUBE: ${{ secrets.GOOGLE_REFRESH_TOKEN_YOUTUBE }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,11 +41,18 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      # ffmpeg estatico + fonte baixados direto (o apt-get do GitHub as vezes leva 15 min)
       - name: Instalar ffmpeg e fonte
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-montserrat > /dev/null
-          fc-list | grep -i montserrat | head -1 || echo "Montserrat nao encontrada, usando fonte padrao"
+          mkdir -p "$HOME/ffmpeg" "$HOME/.local/share/fonts"
+          curl -sSL --retry 3 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz \
+            | tar -xJ -C "$HOME/ffmpeg" --strip-components=1
+          echo "$HOME/ffmpeg/bin" >> "$GITHUB_PATH"
+          curl -sSL --retry 3 -o "$HOME/.local/share/fonts/Montserrat-ExtraBold.ttf" \
+            https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf
+          fc-cache -f > /dev/null
+          "$HOME/ffmpeg/bin/ffmpeg" -hide_banner -version | head -1
+          fc-list | grep -i "montserrat" | head -1 || echo "Montserrat nao encontrada, usando fonte padrao"
 
       - name: Instalar dependencias
         run: pip install -q -r requirements.txt
