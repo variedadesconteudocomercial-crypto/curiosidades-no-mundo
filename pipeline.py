@@ -1,3 +1,4 @@
+
 """Automacao completa dos Shorts de curiosidades, rodando no GitHub Actions.
 
 Faz o mesmo que os workflows do n8n (Principal + Content + Media + Publish):
@@ -37,15 +38,39 @@ FILA_MINIMA = 30      # abaixo disso o Gemini cria novas curiosidades
 NOVAS_POR_VEZ = 40
 # idiomas do titulo/descricao traduzidos (ingles, espanhol, frances, alemao, italiano, hindi, indonesio, japones, arabe)
 IDIOMAS = ["en", "es", "fr", "de", "it", "hi", "id", "ja", "ar"]
+
+# Um canal do YouTube por idioma. Cada canal tem seu projeto no Google Cloud (cota propria de envio)
+# e suas colunas na planilha. O GitHub roda um job por canal (variavel CANAL).
+CANAIS = {
+    "pt": {
+        "idioma": "portugues do Brasil", "lingua": "pt-BR", "whisper": "pt",
+        "estilo": "Narrador brasileiro falando portugues do Brasil, tom animado e curioso, "
+                  "ritmo dinamico de video curto para redes sociais.",
+        "youtube": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN_YOUTUBE"),
+        "colunas": {"status": "status", "url": "url_publicada", "data": "data_publicacao", "erro": "erro",
+                    "tentativas": "tentativas", "titulo": "titulo"},
+    },
+    "en": {
+        "idioma": "ingles americano", "lingua": "en", "whisper": "en",
+        "estilo": "Energetic American English narrator, curious and upbeat tone, "
+                  "fast-paced rhythm for short social media videos.",
+        "youtube": ("YT_EN_CLIENT_ID", "YT_EN_CLIENT_SECRET", "YT_EN_REFRESH_TOKEN"),
+        "colunas": {"status": "status_en", "url": "url_en", "data": "data_en", "erro": "erro_en",
+                    "tentativas": "tentativas_en", "titulo": "titulo_en"},
+    },
+}
+CANAL = os.environ.get("CANAL", "pt").strip() or "pt"
+if CANAL not in CANAIS:
+    raise SystemExit(f"CANAL desconhecido: {CANAL}")
+CFG = CANAIS[CANAL]
 PRIVACIDADE = os.environ.get("PRIVACY_STATUS", "private")
 
 MODELOS_TEXTO = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 MODELO_VOZ = "gemini-3.8-flash-tts"
 VOZ = "Puck"
-ESTILO_VOZ = ("Narrador brasileiro falando portugues do Brasil, tom animado e curioso, "
-              "ritmo dinamico de video curto para redes sociais.")
 
-PROMPT_SISTEMA = """Voce escreve roteiros de videos curtos (YouTube Shorts) de curiosidades, em portugues do Brasil.
+PROMPT_SISTEMA = """Voce escreve roteiros de videos curtos (YouTube Shorts) de curiosidades, em {idioma}.
+Escreva titulo, gancho, roteiro, final, descricao e tags em {idioma}, mesmo que a curiosidade recebida esteja em outro idioma.
 O video e narrado por voz sintetica sobre imagens de banco de videos, sem apresentador. Tudo o que voce escrever em gancho, roteiro e final sera lido em voz alta.
 
 Regras:
@@ -58,10 +83,10 @@ Regras:
 7. assunto: o animal, objeto ou lugar principal da curiosidade, em ingles, com 1 ou 2 palavras (ex.: "octopus", "pyramid", "honey bee").
 8. termos: de 4 a 6 buscas curtas em ingles para achar videos de fundo no Pixabay. TODAS devem conter o assunto e mostrar ele de formas diferentes (ex.: "octopus underwater", "octopus tentacles", "octopus swimming", "octopus camouflage"). Nunca use buscas genericas sem o assunto (ex.: "ocean coral reef", "sea creature"), nem abstratas (ex.: "curiosity", "fact").
 9. descricao: 2 frases para a descricao do YouTube.
-10. tags: de 5 a 10 palavras-chave em portugues.
+10. tags: de 5 a 10 palavras-chave em {idioma}.
 
 Responda somente com um objeto JSON, sem nenhum texto antes ou depois, com exatamente estas chaves:
-{"titulo": "texto", "assunto": "texto", "gancho": "texto", "roteiro": "texto", "final": "texto", "termos": ["texto"], "descricao": "texto", "tags": ["texto"]}"""
+{{"titulo": "texto", "assunto": "texto", "gancho": "texto", "roteiro": "texto", "final": "texto", "termos": ["texto"], "descricao": "texto", "tags": ["texto"]}}"""
 
 GENERICAS = {"underwater", "ocean", "sea", "close", "closeup", "deep", "life", "marine", "swimming", "view",
              "water", "the", "and", "with", "in", "of", "on", "up", "blue", "creature", "nature", "wild",
@@ -103,8 +128,18 @@ def pedir(metodo, url, tentativas=4, espera=5, aceitar=(), **kw):
 
 
 # ---------------------------------------------------------------- Google
-def token_google(refresh_token, nome):
-    cid, sec = env("GOOGLE_CLIENT_ID"), env("GOOGLE_CLIENT_SECRET")
+def letra(n):
+    """Numero da coluna (0 = A) para letra da planilha."""
+    s = ""
+    n += 1
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def token_google(refresh_token, nome, cliente=("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET")):
+    cid, sec = env(cliente[0]), env(cliente[1])
     r = pedir("POST", "https://oauth2.googleapis.com/token", aceitar=(400, 401, 403), data={
         "client_id": cid, "client_secret": sec,
         "refresh_token": refresh_token, "grant_type": "refresh_token",
@@ -127,31 +162,33 @@ def token_google(refresh_token, nome):
 
 
 class Google:
-    # O Google nao deixa Drive e YouTube no mesmo login: um token para planilha+Drive, outro para o YouTube.
-    # Se os dois segredos estiverem trocados, cada token e usado onde tem permissao.
+    # Planilha: token GOOGLE_REFRESH_TOKEN. YouTube: token do canal (cada canal tem seu cliente OAuth).
+    # O Google nao deixa Drive e YouTube no mesmo login. Se os dois tokens do canal pt estiverem trocados,
+    # cada um e usado onde tem permissao.
     def __init__(self):
         tokens = [token_google(env("GOOGLE_REFRESH_TOKEN"), "GOOGLE_REFRESH_TOKEN")]
-        yt = os.environ.get("GOOGLE_REFRESH_TOKEN_YOUTUBE", "").strip()
+        cid, sec, ref = CFG["youtube"]
+        yt = os.environ.get(ref, "").strip()
         if yt:
-            tokens.append(token_google(yt, "GOOGLE_REFRESH_TOKEN_YOUTUBE"))
+            tokens.append(token_google(yt, ref, (cid, sec)))
         achar = lambda escopo: next((h for h, esc in tokens if escopo in esc), None)
         self.h, self.h_yt = achar("auth/spreadsheets"), achar("auth/youtube")
         if not self.h:
             raise RuntimeError("nenhum token tem permissao de planilha: refaca o Login 1 (Planilha + Drive) "
                                "e salve o token em GOOGLE_REFRESH_TOKEN")
         if not self.h_yt:
-            raise RuntimeError("nenhum token tem permissao do YouTube: refaca o Login 2 (YouTube) "
-                               "e salve o token em GOOGLE_REFRESH_TOKEN_YOUTUBE")
+            raise RuntimeError(f"nenhum token tem permissao do YouTube: refaca o login do YouTube do canal "
+                               f"{CANAL} e salve o token em {ref}")
+
+    def escrever_celulas(self, aba, linha, valores):
+        """Grava so as colunas indicadas ({numero_coluna: valor}), sem mexer nas outras."""
+        dados = [{"range": f"{aba}!{letra(col)}{linha}", "values": [[v]]} for col, v in valores.items()]
+        pedir("POST", f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values:batchUpdate",
+              headers=self.h, json={"valueInputOption": "RAW", "data": dados})
 
     def ler(self, aba):
         url = f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values/{aba}"
         return pedir("GET", url, headers=self.h, params={"valueRenderOption": "UNFORMATTED_VALUE"}).json().get("values", [])
-
-    def escrever_linha(self, aba, linha, valores):
-        rng = f"{aba}!A{linha}"
-        url = f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values/{rng}"
-        pedir("PUT", url, headers=self.h, params={"valueInputOption": "RAW"},
-              json={"range": rng, "majorDimension": "ROWS", "values": [valores]})
 
     def anexar(self, aba, valores):
         url = f"https://sheets.googleapis.com/v4/spreadsheets/{PLANILHA}/values/{aba}!A1:append"
@@ -161,7 +198,7 @@ class Google:
     def enviar_youtube(self, arquivo, titulo, descricao, tags, traducoes=None):
         meta = {
             "snippet": {"title": titulo[:100], "description": descricao[:4900], "tags": tags[:30],
-                        "categoryId": "27", "defaultLanguage": "pt-BR", "defaultAudioLanguage": "pt-BR"},
+                        "categoryId": "27", "defaultLanguage": CFG["lingua"], "defaultAudioLanguage": CFG["lingua"]},
             "status": {"privacyStatus": PRIVACIDADE, "selfDeclaredMadeForKids": False},
         }
         partes = "snippet,status"
@@ -220,7 +257,7 @@ def gerar_conteudo(linha):
         "estilo_gancho": linha.get("estilo_gancho") or "pergunta intrigante",
     }, ensure_ascii=False, indent=2)
     corpo = {
-        "systemInstruction": {"parts": [{"text": PROMPT_SISTEMA}]},
+        "systemInstruction": {"parts": [{"text": PROMPT_SISTEMA.format(idioma=CFG["idioma"])}]},
         "contents": [{"role": "user", "parts": [{"text": pedido}]}],
         "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 16384},
     }
@@ -263,9 +300,10 @@ def gerar_conteudo(linha):
 
 def traduzir(titulo, descricao):
     """Titulo e descricao em outros idiomas (o YouTube mostra conforme o idioma de quem assiste)."""
+    idiomas = [x for x in (["pt-BR"] if CANAL != "pt" else []) + IDIOMAS if x != CFG["lingua"]]
     pedido = ("Traduza o titulo e a descricao deste YouTube Short de curiosidades para cada idioma da lista, "
               "de forma natural e chamativa para um nativo (nao literal). Mantenha hashtags como #shorts. "
-              f"Titulo com no maximo 90 caracteres.\nIdiomas: {', '.join(IDIOMAS)}\n"
+              f"Titulo com no maximo 90 caracteres.\nIdiomas: {', '.join(idiomas)}\n"
               f"Titulo: {titulo}\nDescricao: {descricao}\n"
               'Responda apenas com JSON no formato {"en": {"titulo": "...", "descricao": "..."}, ...}')
     corpo = {"contents": [{"role": "user", "parts": [{"text": pedido}]}],
@@ -278,7 +316,7 @@ def traduzir(titulo, descricao):
             texto = "".join(p.get("text", "") for p in partes if not p.get("thought"))
             dados = json.loads(re.sub(r"^`{3}(?:json)?\s*|`{3}\s*$", "", texto.strip(), flags=re.I))
             saida = {}
-            for lang in IDIOMAS:
+            for lang in idiomas:
                 d = dados.get(lang) if isinstance(dados, dict) else None
                 if isinstance(d, dict) and str(d.get("titulo", "")).strip():
                     saida[lang] = {"title": str(d["titulo"]).strip()[:100],
@@ -295,7 +333,7 @@ def gerar_narracao(texto):
     corpo = {
         "model": MODELO_VOZ,
         "input": [{"type": "user_input", "content": [{"type": "text", "text": texto,
-                   "annotations": [{"type": "speech_metadata", "style": ESTILO_VOZ}]}]}],
+                   "annotations": [{"type": "speech_metadata", "style": CFG["estilo"]}]}]}],
         "response_format": {"type": "audio"},
         "generation_config": {"speech_config": [{"voice": VOZ}]},
     }
@@ -478,43 +516,64 @@ def agora():
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+def configurado():
+    cid, sec, ref = CFG["youtube"]
+    faltando = [n for n in (cid, sec, ref) if not os.environ.get(n, "").strip()]
+    if faltando:
+        log(f"canal {CANAL} ainda nao configurado (faltam os segredos {', '.join(faltando)}): nada a fazer")
+        return False
+    return True
+
+
 def main():
+    if not configurado():
+        return 0
+    col = CFG["colunas"]
+    render.IDIOMA = CFG["whisper"]
     g = Google()
     tabela = g.ler(ABA_BASE)
     if not tabela:
         raise RuntimeError("planilha vazia")
     cab = [str(c).strip() for c in tabela[0]]
-    try:
-        reabastecer(g, tabela, cab)
-    except Exception as e:  # noqa: BLE001 - nao impede a publicacao
-        log(f"aviso: nao consegui criar novas curiosidades: {str(e)[:300]}")
+    faltam = [c for c in col.values() if c not in cab]
+    if faltam:  # canal novo: cria as colunas dele no cabecalho
+        cab += faltam
+        g.escrever_celulas(ABA_BASE, 1, {cab.index(c): c for c in faltam})
+        log(f"colunas criadas na planilha: {', '.join(faltam)}")
+    if CANAL == "pt":
+        try:
+            reabastecer(g, tabela, cab)
+        except Exception as e:  # noqa: BLE001 - nao impede a publicacao
+            log(f"aviso: nao consegui criar novas curiosidades: {str(e)[:300]}")
+
     linha, numero = None, None
     for i, valores in enumerate(tabela[1:], start=2):
         d = {c: (valores[j] if j < len(valores) else "") for j, c in enumerate(cab)}
-        if not (d.get("id") or d.get("texto_curiosidade") or d.get("titulo")):
+        if not str(d.get("texto_curiosidade", "")).strip():
             continue
-        status = str(d.get("status", "")).strip().lower()
+        status = str(d.get(col["status"], "")).strip().lower()
         try:
-            tent = int(float(d.get("tentativas") or 0))
+            tent = int(float(d.get(col["tentativas"]) or 0))
         except ValueError:
             tent = 0
-        if status == "pendente" and tent < MAX_TENTATIVAS:
+        # no canal pt a fila e quem tem status "pendente"; nos outros, quem ainda nao tem status
+        livre = status == "pendente" or (CANAL != "pt" and status == "")
+        if livre and tent < MAX_TENTATIVAS:
             linha, numero = d, i
-            linha["tentativas"] = tent
+            linha["_tent"] = tent
             break
     if not linha:
-        log("nenhuma linha pendente na planilha")
+        log(f"nenhuma linha pendente na planilha para o canal {CANAL}")
         return 0
 
-    log(f"linha {numero} (id {linha.get('id')}): {str(linha.get('texto_curiosidade'))[:80]}")
-    novo = dict(linha)
+    log(f"canal {CANAL} | linha {numero} (id {linha.get('id')}): {str(linha.get('texto_curiosidade'))[:80]}")
+    novo = {}
     url, erro = "", ""
     try:
-        if not str(linha.get("texto_curiosidade", "")).strip():
-            raise RuntimeError("linha sem texto_curiosidade")
         c = gerar_conteudo(linha)
-        novo.update(titulo=c["titulo"], gancho=c["gancho"], roteiro=c["roteiro"], final=c["final"],
-                    termos=", ".join(c["termos"]))
+        novo[col["titulo"]] = c["titulo"]
+        if CANAL == "pt":
+            novo.update(gancho=c["gancho"], roteiro=c["roteiro"], final=c["final"], termos=", ".join(c["termos"]))
         texto = " ".join(x for x in (c["gancho"], c["roteiro"], c["final"]) if x).strip()
         audio, dur_audio = gerar_narracao(texto)
         duracao = round(dur_audio + 0.8, 2)
@@ -524,7 +583,7 @@ def main():
         descricao = (c["descricao"] or linha.get("texto_curiosidade") or "") + "\n\n#shorts"
         try:
             traducoes = traduzir(c["titulo"], descricao)
-        except Exception as e:  # noqa: BLE001 - sem traducao o video sai so em portugues
+        except Exception as e:  # noqa: BLE001 - sem traducao o video sai so no idioma do canal
             log(f"aviso: traducao falhou: {str(e)[:200]}")
             traducoes = {}
         vid = g.enviar_youtube(video, c["titulo"], descricao, c["tags"], traducoes)
@@ -535,24 +594,27 @@ def main():
         log("ERRO: " + erro)
 
     momento = agora()
-    tentativas = linha["tentativas"] + 1
+    tentativas = linha["_tent"] + 1
     publicado = bool(url)
-    novo.update(
-        status="publicado" if publicado else ("pendente" if tentativas < MAX_TENTATIVAS else "erro"),
-        url_publicada=url,
-        data_publicacao=momento if publicado else linha.get("data_publicacao", ""),
-        erro="" if publicado else erro,
-        tentativas=tentativas,
-        atualizado_em=momento,
-    )
-    g.escrever_linha(ABA_BASE, numero, [novo.get(col, "") for col in cab])
+    status = "publicado" if publicado else ("pendente" if tentativas < MAX_TENTATIVAS else "erro")
+    novo.update({
+        col["status"]: status, col["url"]: url,
+        col["data"]: momento if publicado else linha.get(col["data"], ""),
+        col["erro"]: "" if publicado else erro, col["tentativas"]: tentativas,
+    })
+    if CANAL == "pt":
+        novo["atualizado_em"] = momento
+    # grava so as colunas deste canal: os jobs dos outros canais rodam ao mesmo tempo na mesma linha
+    g.escrever_celulas(ABA_BASE, numero, {cab.index(k): v for k, v in novo.items() if k in cab})
 
     logs = g.ler(ABA_LOGS)
     cab_log = [str(c).strip() for c in (logs[0] if logs else [])] or \
         ["atualizado_em", "id", "status", "url_publicada", "data_publicacao", "erro", "tentativas", "row_number"]
-    reg = {**novo, "row_number": numero}
-    g.anexar(ABA_LOGS, [reg.get(col, "") for col in cab_log])
-    log(f"planilha atualizada: status {novo['status']}, tentativas {tentativas}")
+    reg = {"atualizado_em": momento, "id": linha.get("id"), "status": status, "url_publicada": url,
+           "data_publicacao": momento if publicado else "", "erro": "" if publicado else erro,
+           "tentativas": tentativas, "row_number": numero, "canal": CANAL}
+    g.anexar(ABA_LOGS, [reg.get(c, "") for c in cab_log])
+    log(f"planilha atualizada: canal {CANAL}, status {status}, tentativas {tentativas}")
     return 0 if publicado else 1
 
 
