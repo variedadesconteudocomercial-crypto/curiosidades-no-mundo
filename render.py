@@ -94,16 +94,28 @@ IDIOMA = "pt"  # idioma da narracao (o pipeline troca conforme o canal)
 def legendas(audio, texto, duracao):
     log("transcrevendo a narracao com Whisper")
     modelo = WhisperModel("small", device="cpu", compute_type="int8")
-    segmentos, _ = modelo.transcribe(
-        carregar_audio(audio), language=IDIOMA, word_timestamps=True, beam_size=5,
-        initial_prompt=(texto or "")[:600] or None,
-    )
-    palavras = []
-    for seg in segmentos:
-        for w in seg.words or []:
-            p = limpar(w.word)
-            if p:
-                palavras.append({"p": p, "ini": float(w.start), "fim": float(w.end)})
+    som = carregar_audio(audio)
+
+    def transcrever(prompt):
+        segmentos, _ = modelo.transcribe(som, language=IDIOMA, word_timestamps=True, beam_size=5,
+                                         initial_prompt=prompt)
+        lista = []
+        for seg in segmentos:
+            for w in seg.words or []:
+                p = limpar(w.word)
+                if p:
+                    lista.append({"p": p, "ini": float(w.start), "fim": float(w.end)})
+        return lista
+
+    # O roteiro como referencia ajuda na grafia, mas as vezes faz o Whisper inventar uma frase
+    # (aconteceu em ingles). Se vierem bem menos palavras que o roteiro, transcreve sem a referencia.
+    esperado = len((texto or "").split())
+    palavras = transcrever((texto or "")[:600] or None)
+    if texto and len(palavras) < 0.6 * esperado:
+        log(f"so {len(palavras)} de ~{esperado} palavras: transcrevendo de novo sem o roteiro de referencia")
+        outra = transcrever(None)
+        if len(outra) > len(palavras):
+            palavras = outra
     log(f"{len(palavras)} palavras com tempo")
     if not palavras:
         raise RuntimeError("o Whisper nao encontrou palavras na narracao")
