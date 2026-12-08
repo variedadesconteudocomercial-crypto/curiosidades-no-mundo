@@ -88,11 +88,14 @@ def carregar_audio(audio):
     return np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768.0
 
 
+IDIOMA = "pt"  # idioma da narracao (o pipeline troca conforme o canal)
+
+
 def legendas(audio, texto, duracao):
     log("transcrevendo a narracao com Whisper")
     modelo = WhisperModel("small", device="cpu", compute_type="int8")
     segmentos, _ = modelo.transcribe(
-        carregar_audio(audio), language="pt", word_timestamps=True, beam_size=5,
+        carregar_audio(audio), language=IDIOMA, word_timestamps=True, beam_size=5,
         initial_prompt=(texto or "")[:600] or None,
     )
     palavras = []
