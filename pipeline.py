@@ -35,6 +35,8 @@ ABA_LOGS = "logs"
 MAX_TENTATIVAS = 3
 FILA_MINIMA = 30      # abaixo disso o Gemini cria novas curiosidades
 NOVAS_POR_VEZ = 40
+# idiomas do titulo/descricao traduzidos (ingles, espanhol, frances, alemao, italiano, hindi, indonesio, japones, arabe)
+IDIOMAS = ["en", "es", "fr", "de", "it", "hi", "id", "ja", "ar"]
 PRIVACIDADE = os.environ.get("PRIVACY_STATUS", "private")
 
 MODELOS_TEXTO = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
@@ -156,15 +158,19 @@ class Google:
         pedir("POST", url, headers=self.h, params={"valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS"},
               json={"values": [valores]})
 
-    def enviar_youtube(self, arquivo, titulo, descricao, tags):
+    def enviar_youtube(self, arquivo, titulo, descricao, tags, traducoes=None):
         meta = {
             "snippet": {"title": titulo[:100], "description": descricao[:4900], "tags": tags[:30],
                         "categoryId": "27", "defaultLanguage": "pt-BR", "defaultAudioLanguage": "pt-BR"},
             "status": {"privacyStatus": PRIVACIDADE, "selfDeclaredMadeForKids": False},
         }
+        partes = "snippet,status"
+        if traducoes:  # titulo e descricao no idioma de quem assiste
+            meta["localizations"] = traducoes
+            partes += ",localizations"
         tamanho = arquivo.stat().st_size
         r = pedir("POST", "https://www.googleapis.com/upload/youtube/v3/videos",
-                  params={"uploadType": "resumable", "part": "snippet,status"},
+                  params={"uploadType": "resumable", "part": partes},
                   headers={**self.h_yt, "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(tamanho)},
                   json=meta)
         with open(arquivo, "rb") as f:
@@ -253,6 +259,36 @@ def gerar_conteudo(linha):
         "descricao": c.get("descricao", ""),
         "tags": lista(c.get("tags")),
     }
+
+
+def traduzir(titulo, descricao):
+    """Titulo e descricao em outros idiomas (o YouTube mostra conforme o idioma de quem assiste)."""
+    pedido = ("Traduza o titulo e a descricao deste YouTube Short de curiosidades para cada idioma da lista, "
+              "de forma natural e chamativa para um nativo (nao literal). Mantenha hashtags como #shorts. "
+              f"Titulo com no maximo 90 caracteres.\nIdiomas: {', '.join(IDIOMAS)}\n"
+              f"Titulo: {titulo}\nDescricao: {descricao}\n"
+              'Responda apenas com JSON no formato {"en": {"titulo": "...", "descricao": "..."}, ...}')
+    corpo = {"contents": [{"role": "user", "parts": [{"text": pedido}]}],
+             "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 8192}}
+    for modelo in reversed(MODELOS_TEXTO):  # o modelo leve basta para traduzir
+        try:
+            r = pedir("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent",
+                      headers={"x-goog-api-key": env("GEMINI_API_KEY")}, json=corpo, tentativas=3, espera=5)
+            partes = (r.json().get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+            texto = "".join(p.get("text", "") for p in partes if not p.get("thought"))
+            dados = json.loads(re.sub(r"^`{3}(?:json)?\s*|`{3}\s*$", "", texto.strip(), flags=re.I))
+            saida = {}
+            for lang in IDIOMAS:
+                d = dados.get(lang) if isinstance(dados, dict) else None
+                if isinstance(d, dict) and str(d.get("titulo", "")).strip():
+                    saida[lang] = {"title": str(d["titulo"]).strip()[:100],
+                                   "description": str(d.get("descricao", "")).strip()[:4900]}
+            if saida:
+                log(f"titulo traduzido para {len(saida)} idiomas ({modelo})")
+                return saida
+        except (RuntimeError, ValueError, AttributeError) as e:
+            log(f"{modelo} falhou ao traduzir: {str(e)[:200]}")
+    return {}
 
 
 def gerar_narracao(texto):
@@ -486,7 +522,12 @@ def main():
         video = render.montar(audio, clipes, duracao, texto)
 
         descricao = (c["descricao"] or linha.get("texto_curiosidade") or "") + "\n\n#shorts"
-        vid = g.enviar_youtube(video, c["titulo"], descricao, c["tags"])
+        try:
+            traducoes = traduzir(c["titulo"], descricao)
+        except Exception as e:  # noqa: BLE001 - sem traducao o video sai so em portugues
+            log(f"aviso: traducao falhou: {str(e)[:200]}")
+            traducoes = {}
+        vid = g.enviar_youtube(video, c["titulo"], descricao, c["tags"], traducoes)
         url = "https://youtube.com/shorts/" + vid
         log(f"publicado: {url}")
     except Exception as e:  # noqa: BLE001
