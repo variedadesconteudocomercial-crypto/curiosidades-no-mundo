@@ -1,4 +1,3 @@
-
 """Automacao completa dos Shorts de curiosidades, rodando no GitHub Actions.
 
 Faz o mesmo que os workflows do n8n (Principal + Content + Media + Publish):
@@ -526,6 +525,10 @@ def configurado():
 
 
 def main():
+    so = os.environ.get("SO_CANAL", "").strip()
+    if so and so not in ("todos", CANAL):
+        log(f"rodando so o canal {so}: canal {CANAL} pulado")
+        return 0
     if not configurado():
         return 0
     col = CFG["colunas"]
@@ -594,7 +597,11 @@ def main():
         log("ERRO: " + erro)
 
     momento = agora()
-    tentativas = linha["_tent"] + 1
+    # limite diario do YouTube/Gemini nao e culpa da curiosidade: nao conta tentativa, tenta no proximo horario
+    limite = any(x in erro for x in ("uploadLimitExceeded", "quotaExceeded", "dailyLimitExceeded"))
+    if limite:
+        log("limite diario atingido: a linha continua na fila sem contar tentativa")
+    tentativas = linha["_tent"] + (0 if limite else 1)
     publicado = bool(url)
     status = "publicado" if publicado else ("pendente" if tentativas < MAX_TENTATIVAS else "erro")
     novo.update({
