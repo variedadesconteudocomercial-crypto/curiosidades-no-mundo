@@ -1,7 +1,8 @@
 name: publicar
 
-# Automacao completa (substitui o n8n): a cada 6 horas pega 1 linha pendente da planilha,
-# gera roteiro + narracao, monta o video, envia ao YouTube e atualiza a planilha.
+# Automacao completa (substitui o n8n): a cada 6 horas, para cada canal (pt, en), pega 1 linha
+# pendente da planilha, gera roteiro + narracao no idioma do canal, monta o video, envia ao YouTube
+# e atualiza a planilha. Um canal sem os segredos configurados e pulado sem erro.
 # Tambem pode ser rodado na mao: Actions > publicar > Run workflow.
 on:
   schedule:
@@ -18,15 +19,26 @@ concurrency:
 
 jobs:
   publicar:
+    name: publicar (${{ matrix.canal }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false     # se um canal falhar, o outro publica mesmo assim
+      max-parallel: 1      # um canal de cada vez, para nao estourar o limite por minuto do Gemini gratis
+      matrix:
+        canal: [pt, en]
     env:
+      CANAL: ${{ matrix.canal }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
       GOOGLE_REFRESH_TOKEN_YOUTUBE: ${{ secrets.GOOGLE_REFRESH_TOKEN_YOUTUBE }}
+      # canal em ingles (projeto proprio no Google Cloud, cota propria do YouTube)
+      YT_EN_CLIENT_ID: ${{ secrets.YT_EN_CLIENT_ID }}
+      YT_EN_CLIENT_SECRET: ${{ secrets.YT_EN_CLIENT_SECRET }}
+      YT_EN_REFRESH_TOKEN: ${{ secrets.YT_EN_REFRESH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
