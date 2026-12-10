@@ -160,7 +160,7 @@ def token_google(refresh_token, nome, cliente=("GOOGLE_CLIENT_ID", "GOOGLE_CLIEN
     raise RuntimeError(
         f"login Google ({nome}) recusado: HTTP {r.status_code} {motivo}. "
         f"CLIENT_ID formato ok={bool(re.fullmatch(r'\d+-[a-z0-9]+\.apps\.googleusercontent\.com', cid))} "
-        f"termina em {cid[-12:]!r}; CLIENT_SECRET comeca com GOCSPX={sec.startswith('GOCSPX-')} tamanho={len(sec)}; "
+        f"= {cid!r}; CLIENT_SECRET comeca com GOCSPX={sec.startswith('GOCSPX-')} tamanho={len(sec)}; "
         f"refresh token comeca com 1//={refresh_token.startswith('1//')} tamanho={len(refresh_token)}")
 
 
