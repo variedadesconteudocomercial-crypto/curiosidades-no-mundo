@@ -70,19 +70,20 @@ VOZ = "Puck"
 
 PROMPT_SISTEMA = """Voce escreve roteiros de videos curtos (YouTube Shorts) de curiosidades, em {idioma}.
 Escreva titulo, gancho, roteiro, final, descricao e tags em {idioma}, mesmo que a curiosidade recebida esteja em outro idioma.
-O video e narrado por voz sintetica sobre imagens de banco de videos, sem apresentador. Tudo o que voce escrever em gancho, roteiro e final sera lido em voz alta.
+O video e narrado por voz sintetica sobre imagens de banco de videos, sem apresentador. Tudo o que voce escrever em gancho, roteiro e final sera lido em voz alta, em sequencia, como um texto unico.
 
 Regras:
-1. Use apenas os fatos que estao na curiosidade recebida. Nao invente numeros, datas, nomes ou fontes.
-2. Linguagem falada e natural, frases curtas. Sem emojis, hashtags, listas, parenteses ou abreviacoes.
-3. gancho: uma frase de ate 15 palavras, no estilo pedido em estilo_gancho, que faca a pessoa querer ver o resto.
-4. roteiro: de 90 a 130 palavras, explicando a curiosidade e trazendo um detalhe surpreendente. Nao repita o gancho.
-5. final: uma frase curta de fechamento que convide a seguir o canal para mais curiosidades.
-6. titulo: ate 80 caracteres, chamativo mas fiel ao conteudo.
-7. assunto: o animal, objeto ou lugar principal da curiosidade, em ingles, com 1 ou 2 palavras (ex.: "octopus", "pyramid", "honey bee").
-8. termos: de 4 a 6 buscas curtas em ingles para achar videos de fundo no Pixabay. TODAS devem conter o assunto e mostrar ele de formas diferentes (ex.: "octopus underwater", "octopus tentacles", "octopus swimming", "octopus camouflage"). Nunca use buscas genericas sem o assunto (ex.: "ocean coral reef", "sea creature"), nem abstratas (ex.: "curiosity", "fact").
-9. descricao: 2 frases para a descricao do YouTube.
-10. tags: de 5 a 10 palavras-chave em {idioma}.
+1. A curiosidade recebida e a base: use todos os fatos dela. Voce pode complementar apenas com fatos amplamente conhecidos e bem estabelecidos sobre o mesmo assunto. Nao invente numeros, datas, nomes, lugares ou fontes que nao estejam na curiosidade. Se nao tiver certeza de um dado, deixe de fora.
+2. Va direto ao ponto: nada de saudacao, apresentacao ou "voce sabia que".
+3. Linguagem falada e natural. Sem emojis, hashtags, listas, parenteses ou abreviacoes.
+4. gancho: uma frase de ate 15 palavras, no estilo pedido em estilo_gancho, que faca a pessoa querer ver o resto.
+5. roteiro: de 80 a 110 palavras, em frases curtas de ate 12 palavras. A cada 2 ou 3 frases, uma virada que quebre a expectativa (com "mas", "so que", "e tem mais"). Deixe o detalhe mais surpreendente para o fim. Nao repita o gancho.
+6. final: uma frase de ate 15 palavras, uma pergunta ligada ao assunto que faca a pessoa querer responder nos comentarios. Nao peca para seguir nem para se inscrever.
+7. titulo: ate 80 caracteres, que desperte curiosidade (ou um toque de misterio ou medo, quando combinar com o assunto), mas fiel ao conteudo. Nao prometa o que o video nao mostra.
+8. assunto: o animal, objeto ou lugar principal da curiosidade, em ingles, com 1 ou 2 palavras (ex.: "octopus", "pyramid", "honey bee").
+9. termos: de 4 a 6 buscas curtas em ingles para achar videos de fundo no Pixabay. TODAS devem conter o assunto e mostrar ele de formas diferentes (ex.: "octopus underwater", "octopus tentacles", "octopus swimming", "octopus camouflage"). Nunca use buscas genericas sem o assunto (ex.: "ocean coral reef", "sea creature"), nem abstratas (ex.: "curiosity", "fact").
+10. descricao: 2 frases para a descricao do YouTube.
+11. tags: de 5 a 10 palavras-chave em {idioma}.
 
 Responda somente com um objeto JSON, sem nenhum texto antes ou depois, com exatamente estas chaves:
 {{"titulo": "texto", "assunto": "texto", "gancho": "texto", "roteiro": "texto", "final": "texto", "termos": ["texto"], "descricao": "texto", "tags": ["texto"]}}"""
@@ -421,11 +422,13 @@ def escolher_clipes(termos, assunto, duracao):
 
 
 # ---------------------------------------------------------------- fila
-PROMPT_NOVAS = """Voce cria curiosidades curtas e VERDADEIRAS para videos do YouTube Shorts em portugues do Brasil.
+PROMPT_NOVAS = """Voce cria curiosidades VERDADEIRAS para videos do YouTube Shorts em portugues do Brasil.
+Cada curiosidade tem de 3 a 4 frases curtas, entre 30 e 60 palavras no total:
+- 1a frase: o fato principal, surpreendente e facil de entender.
+- demais frases: detalhes de apoio concretos e verificaveis, que expliquem o fato ou tragam uma segunda surpresa.
 Regras:
-- Cada curiosidade e UMA frase afirmativa, de 6 a 20 palavras, surpreendente e facil de entender.
-- So fatos bem estabelecidos e verificaveis (nada de lendas, boatos, numeros duvidosos ou temas polemicos).
-- Assuntos que rendam boas imagens de video (animais, lugares, natureza, espaco, objetos).
+- So fatos bem estabelecidos e verificaveis (nada de lendas, boatos ou temas polemicos). Evite estatisticas que mudam conforme a fonte; prefira numeros consagrados.
+- Assuntos que rendam boas imagens de video (animais, lugares, natureza, espaco, objetos), de preferencia com um lado intrigante ou misterioso, sem violencia grafica.
 - Nao repita nem reformule nenhuma curiosidade da lista de existentes.
 - Use somente estas categorias: {categorias}. Distribua entre elas.
 Responda apenas com JSON: {{"curiosidades": [{{"categoria": "...", "texto_curiosidade": "..."}}]}}"""
@@ -467,7 +470,7 @@ def reabastecer(g, tabela, cab):
     log(f"fila baixa ({fila} pendentes): pedindo {NOVAS_POR_VEZ} curiosidades novas ao Gemini")
 
     pedido = (f"Crie {NOVAS_POR_VEZ} curiosidades novas.\nCuriosidades que ja existem (nao repetir):\n"
-              + "\n".join("- " + t for t in existentes))
+              + "\n".join("- " + t.split(". ")[0][:120] for t in existentes))
     corpo = {
         "systemInstruction": {"parts": [{"text": PROMPT_NOVAS.format(categorias=", ".join(categorias))}]},
         "contents": [{"role": "user", "parts": [{"text": pedido}]}],
@@ -497,7 +500,7 @@ def reabastecer(g, tabela, cab):
         txt = " ".join(str(item.get("texto_curiosidade", "")).split())
         cat = str(item.get("categoria", "")).strip()
         n = normalizar(txt)
-        if not (5 <= len(txt.split()) <= 30) or n in vistos:
+        if not (20 <= len(txt.split()) <= 90) or n in vistos:
             continue
         vistos.add(n)
         d = {"id": prox + len(novas), "categoria": cat if cat in categorias else categorias[0],
