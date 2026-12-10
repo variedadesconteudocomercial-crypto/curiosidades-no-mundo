@@ -11,6 +11,7 @@ Saida: out/video.mp4
 import json
 import os
 import pathlib
+import random
 import re
 import subprocess
 import sys
@@ -21,10 +22,16 @@ import requests
 from faster_whisper import WhisperModel
 
 W, H, FPS = 1080, 1920, 30
-LEGENDA_Y = 1380          # altura do centro da legenda (72% da tela)
-MAX_PALAVRAS = 3          # palavras por bloco de legenda
+LEGENDA_Y = 1380
+MAX_PALAVRAS = 3
 MAX_CARACTERES = 18
-COR_DESTAQUE = "&H0000E5FF&"   # amarelo (formato BGR do ASS)
+COR_DESTAQUE = "&H0000E5FF&"
+
+MIN_CLIPE = 2.0
+FOLGA_CORTE = 1.5
+ZOOM = 0.06
+MUSICA_DIR = pathlib.Path("musica")
+MUSICA_VOLUME = float(os.environ.get("MUSICA_VOLUME", "0.12"))
 
 work = pathlib.Path("work")
 out = pathlib.Path("out")
@@ -76,7 +83,6 @@ def limpar(palavra):
 
 
 def carregar_audio(audio):
-    """Decodifica a narracao com o ffmpeg (16 kHz, mono) sem depender do PyAV."""
     r = subprocess.run(
         ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(audio),
          "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
@@ -88,10 +94,11 @@ def carregar_audio(audio):
     return np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768.0
 
 
-IDIOMA = "pt"  # idioma da narracao (o pipeline troca conforme o canal)
+IDIOMA = "pt"
 
 
-def legendas(audio, texto, duracao):
+def palavras_da_narracao(audio, texto):
+    """Transcreve a narracao e devolve [{"p": palavra, "ini": s, "fim": s}, ...]."""
     log("transcrevendo a narracao com Whisper")
     modelo = WhisperModel("small", device="cpu", compute_type="int8")
     som = carregar_audio(audio)
@@ -107,8 +114,6 @@ def legendas(audio, texto, duracao):
                     lista.append({"p": p, "ini": float(w.start), "fim": float(w.end)})
         return lista
 
-    # O roteiro como referencia ajuda na grafia, mas as vezes faz o Whisper inventar uma frase
-    # (aconteceu em ingles). Se vierem bem menos palavras que o roteiro, transcreve sem a referencia.
     esperado = len((texto or "").split())
     palavras = transcrever((texto or "")[:600] or None)
     if texto and len(palavras) < 0.6 * esperado:
@@ -119,8 +124,47 @@ def legendas(audio, texto, duracao):
     log(f"{len(palavras)} palavras com tempo")
     if not palavras:
         raise RuntimeError("o Whisper nao encontrou palavras na narracao")
+    return palavras
 
-    # Agrupa em blocos curtos: no maximo 3 palavras, quebra em pontuacao ou pausa.
+
+def pontos_de_corte(palavras, duracao, n):
+    """Instantes (s) em que o clipe troca: ate n-1 cortes, de preferencia no fim de uma frase
+    ou numa pausa da fala. O 1o clipe cobre o gancho (corta no fim da 1a frase)."""
+    n = min(n, int(duracao // MIN_CLIPE))
+    if n < 2:
+        return []
+    cands = []  # (instante, e_fim_de_frase)
+    for i, w in enumerate(palavras[:-1]):
+        prox = palavras[i + 1]
+        fim_frase = bool(re.search(r"[.!?]$", w["p"]))
+        if fim_frase or prox["ini"] - w["fim"] > 0.35:
+            cands.append(((w["fim"] + prox["ini"]) / 2, fim_frase))
+
+    cortes = []
+    ultimo = 0.0
+
+    def valido(t, restantes):
+        return t - ultimo >= MIN_CLIPE and duracao - t >= MIN_CLIPE * (restantes + 1)
+
+    for k in range(1, n):
+        restantes = n - 1 - k
+        if k == 1 and n >= 4:
+            gancho = [t for t, fim in cands if fim and 2.5 <= t <= 8.0 and valido(t, restantes)]
+            if gancho:
+                cortes.append(gancho[0])
+                ultimo = gancho[0]
+                continue
+        ideal = ultimo + (duracao - ultimo) / (n - k + 1)
+        perto = [t for t, _ in cands if abs(t - ideal) <= FOLGA_CORTE and valido(t, restantes)]
+        t = min(perto, key=lambda x: abs(x - ideal)) if perto else ideal
+        if not valido(t, restantes):
+            break
+        cortes.append(t)
+        ultimo = t
+    return cortes
+
+
+def legendas(palavras, duracao):
     blocos, atual = [], []
     for i, w in enumerate(palavras):
         atual.append(w)
@@ -174,6 +218,27 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return arq
 
 
+def escolher_musica():
+    """Sorteia uma faixa da pasta musica/ (mp3, wav, m4a ou ogg). Sem pasta, o video sai sem musica."""
+    if not MUSICA_DIR.is_dir():
+        return None
+    faixas = [p for p in sorted(MUSICA_DIR.iterdir()) if p.suffix.lower() in {".mp3", ".wav", ".m4a", ".ogg"}]
+    return random.choice(faixas) if faixas else None
+
+
+def filtro_visual(i, dur):
+    """Enquadra em 1080x1920, aplica zoom lento (entra nos clipes pares, sai nos impares)
+    e o visual dark: mais contraste, menos cor e vinheta nas bordas."""
+    if i % 2 == 0:
+        zoom = f"1+{ZOOM}*t/{dur:.2f}"
+    else:
+        zoom = f"{1 + ZOOM}-{ZOOM}*t/{dur:.2f}"
+    return (f"fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+            f"scale=w='trunc({W}*({zoom})/2)*2':h=-2:eval=frame,crop={W}:{H},"
+            f"eq=contrast=1.12:brightness=-0.05:saturation=0.8,vignette=angle=PI/5,"
+            f"setsar=1,format=yuv420p")
+
+
 def main():
     payload = json.loads(os.environ["PAYLOAD"])
     log(f"job {os.environ.get('JOB_ID')}")
@@ -182,39 +247,55 @@ def main():
 
 
 def montar(audio, clipes, duracao, texto=""):
-    """Gera out/video.mp4 a partir da narracao (arquivo local) e das URLs dos clipes."""
     clipes = [c for c in clipes if c]
     if len(clipes) < 2:
         raise RuntimeError("clipes insuficientes para montar o video")
     log(f"{len(clipes)} clipes, {duracao:.2f}s")
 
-    # 1) Cada clipe vira um trecho 1080x1920 do mesmo tamanho (corta o centro, repete se for curto).
-    por_clipe = duracao / len(clipes)
+    # 1) Transcreve primeiro: o tempo das palavras decide quando cada clipe troca.
+    palavras = palavras_da_narracao(audio, texto)
+    cortes = pontos_de_corte(palavras, duracao, len(clipes))
+    clipes = clipes[:len(cortes) + 1]
+    limites = [0.0] + cortes + [duracao]
+    duracoes = [b - a for a, b in zip(limites, limites[1:])]
+    log("duracao dos clipes: " + ", ".join(f"{d:.1f}s" for d in duracoes))
+
+    # 2) Cada clipe vira um trecho 1080x1920 com a duracao da sua cena.
     trechos = []
     for i, url in enumerate(clipes):
+        dur = duracoes[i]
         bruto = baixar(url, work / f"clipe{i}.mp4")
         trecho = work / f"trecho{i}.mp4"
         rodar([
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-stream_loop", "-1", "-i", bruto, "-t", f"{por_clipe:.3f}", "-an",
-            "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},setsar=1,format=yuv420p",
+            "-stream_loop", "-1", "-i", bruto, "-t", f"{dur:.3f}", "-an",
+            "-vf", filtro_visual(i, dur),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", trecho,
         ])
         trechos.append(trecho)
     lista = work / "lista.txt"
     lista.write_text("".join(f"file '{t.name}'\n" for t in trechos), encoding="utf-8")
 
-    # 2) Legendas palavra por palavra a partir da propria narracao.
-    ass = legendas(audio, texto, duracao)
+    ass = legendas(palavras, duracao)
 
-    # 3) Junta os trechos, coloca a narracao e queima as legendas.
     log("montando o video final")
+    entradas = ["-f", "concat", "-safe", "0", "-i", lista, "-i", audio]
+    filtro = f"[0:v]subtitles={ass.as_posix()}[v]"
+    mapa_audio = "1:a"
+    musica = escolher_musica()
+    if musica:
+        log(f"musica de fundo: {musica.name}")
+        entradas += ["-stream_loop", "-1", "-i", musica]
+        fim = max(0.0, duracao - 1.5)
+        filtro += (f";[1:a]apad[voz];[2:a]volume={MUSICA_VOLUME},afade=t=in:d=1,"
+                   f"afade=t=out:st={fim:.2f}:d=1.5[mus];"
+                   "[voz][mus]amix=inputs=2:duration=first:dropout_transition=0,volume=2[a]")
+        mapa_audio = "[a]"
     rodar([
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "concat", "-safe", "0", "-i", lista,
-        "-i", audio,
-        "-filter_complex", f"[0:v]subtitles={ass.as_posix()}[v]",
-        "-map", "[v]", "-map", "1:a",
+        *entradas,
+        "-filter_complex", filtro,
+        "-map", "[v]", "-map", mapa_audio,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", str(FPS),
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
         "-t", f"{duracao:.3f}", "-movflags", "+faststart",
