@@ -175,7 +175,7 @@ class Google:
         if yt:
             tokens.append(token_google(yt, ref, (cid, sec)))
         achar = lambda escopo: next((h for h, esc in tokens if escopo in esc), None)
-                self.h = achar("auth/spreadsheets")
+        self.h = achar("auth/spreadsheets")
         self.h_yt = next((h for h, esc in reversed(tokens) if "auth/youtube" in esc), None)
         if not self.h:
             raise RuntimeError("nenhum token tem permissao de planilha: refaca o Login 1 (Planilha + Drive) "
