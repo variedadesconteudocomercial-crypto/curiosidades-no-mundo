@@ -234,7 +234,8 @@ def filtro_visual(i, dur):
     else:
         zoom = f"{1 + ZOOM}-{ZOOM}*t/{dur:.2f}"
     return (f"fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-            f"scale=w='trunc({W}*({zoom})/2)*2':h=-2:eval=frame,crop={W}:{H},"
+            f"scale=w='trunc({W}*max(1,{zoom})/2+0.5)*2':h='trunc({H}*max(1,{zoom})/2+0.5)*2':eval=frame,"
+            f"crop={W}:{H},"
             f"eq=contrast=1.12:brightness=-0.05:saturation=0.8,vignette=angle=PI/5,"
             f"setsar=1,format=yuv420p")
 
