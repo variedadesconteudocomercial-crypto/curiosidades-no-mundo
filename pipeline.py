@@ -140,6 +140,9 @@ def letra(n):
 
 def token_google(refresh_token, nome, cliente=("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET")):
     cid, sec = env(cliente[0]), env(cliente[1])
+    achado = re.search(r"1//[0-9A-Za-z_\-]+", refresh_token)
+    if achado:
+        refresh_token = achado.group(0)
     r = pedir("POST", "https://oauth2.googleapis.com/token", aceitar=(400, 401, 403), data={
         "client_id": cid, "client_secret": sec,
         "refresh_token": refresh_token, "grant_type": "refresh_token",
