@@ -73,7 +73,7 @@ jobs:
           "$HOME/ffmpeg/bin/ffmpeg" -hide_banner -version | head -1
           fc-list | grep -i "montserrat" | head -1 || echo "Montserrat nao encontrada, usando fonte padrao"
 
-            - name: Instalar dependencias
+      - name: Instalar dependencias
         timeout-minutes: 8
         run: pip install -q --retries 5 --timeout 60 -r requirements.txt
 
