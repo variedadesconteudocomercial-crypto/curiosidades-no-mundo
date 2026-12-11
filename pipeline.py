@@ -588,6 +588,51 @@ def agora():
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+BLOCO_CATEGORIA = int(os.environ.get("BLOCO_CATEGORIA", "15") or 15)
+
+
+def ler_data(v):
+    """Data da publicacao (texto ISO ou numero de serie da planilha) -> datetime, ou None."""
+    if v in (None, ""):
+        return None
+    try:
+        return dt.datetime(1899, 12, 30) + dt.timedelta(days=float(v))
+    except (TypeError, ValueError):
+        pass
+    try:
+        return dt.datetime.fromisoformat(str(v).strip().replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def escolher_em_bloco(livres, publicadas, bloco=None):
+    """Publica em BLOCOS da mesma categoria (ex.: 15 de Animais seguidas, depois 15 de Espaco...),
+    para o YouTube entender o assunto do canal. Continua a categoria das ultimas publicacoes ate
+    completar o bloco; depois passa para a categoria com mais curiosidades esperando na fila."""
+    bloco = bloco or BLOCO_CATEGORIA
+    if not livres:
+        return None, None
+    atual, seguidas = "", 0
+    for _, cat in sorted((p for p in publicadas if p[0]), key=lambda p: p[0], reverse=True):
+        if not atual:
+            atual = cat
+        if cat != atual:
+            break
+        seguidas += 1
+    na_fila = collections.Counter(cat for _, _, cat in livres)
+    if atual and seguidas < bloco and na_fila.get(atual):
+        alvo, posicao = atual, seguidas + 1
+    else:
+        outras = [c for c in na_fila if c != atual] or list(na_fila)
+        alvo, posicao = max(outras, key=lambda c: na_fila[c]), 1
+    for numero, d, cat in livres:
+        if cat == alvo:
+            log(f'bloco: categoria "{alvo or "(sem categoria)"}", video {posicao} de {bloco} '
+                f'({na_fila[alvo]} na fila dessa categoria)')
+            return d, numero
+    return None, None
+
+
 def configurado():
     cid, sec, ref = CFG["youtube"]
     faltando = [n for n in (cid, sec, ref) if not os.environ.get(n, "").strip()]
@@ -622,22 +667,25 @@ def main():
         except Exception as e:  # noqa: BLE001 - nao impede a publicacao
             log(f"aviso: nao consegui criar novas curiosidades: {str(e)[:300]}")
 
-    linha, numero = None, None
+    livres, publicadas = [], []
     for i, valores in enumerate(tabela[1:], start=2):
         d = {c: (valores[j] if j < len(valores) else "") for j, c in enumerate(cab)}
         if not str(d.get("texto_curiosidade", "")).strip():
             continue
         status = str(d.get(col["status"], "")).strip().lower()
+        categoria = str(d.get("categoria", "")).strip()
         try:
             tent = int(float(d.get(col["tentativas"]) or 0))
         except ValueError:
             tent = 0
+        if status == "publicado":
+            publicadas.append((ler_data(d.get(col["data"])), categoria))
         # no canal pt a fila e quem tem status "pendente"; nos outros, quem ainda nao tem status
         livre = status == "pendente" or (CANAL != "pt" and status == "")
         if livre and tent < MAX_TENTATIVAS:
-            linha, numero = d, i
-            linha["_tent"] = tent
-            break
+            d["_tent"] = tent
+            livres.append((i, d, categoria))
+    linha, numero = escolher_em_bloco(livres, publicadas)
     if not linha:
         log(f"nenhuma linha pendente na planilha para o canal {CANAL}")
         return 0
