@@ -6,11 +6,12 @@ name: Saúde Automática
 # O código fica na pasta saude/ e não mexe em nada do pipeline de curiosidades.
 
 on:
-  # Horários automáticos (vídeos sobem PRIVADOS: você aprova cada um no YouTube Studio).
-  # Afastados do "publicar" (09:17) para não disputar a cota do Gemini.
-  schedule:
-    - cron: "41 13 * * *"   # 10:41 de Brasília
-    - cron: "41 22 * * *"   # 19:41 de Brasília
+  # Horários: quem dispara é o cron-job.org (10:41 e 19:41 de Brasília) pela API, com
+  # publicar=true e privacidade=private (o agendamento do próprio GitHub atrasava e pulava).
+  # Vídeos sobem PRIVADOS: você aprova cada um no YouTube Studio.
+  # schedule:
+  #   - cron: "41 13 * * *"
+  #   - cron: "41 22 * * *"
   workflow_dispatch:
     inputs:
       publicar:
