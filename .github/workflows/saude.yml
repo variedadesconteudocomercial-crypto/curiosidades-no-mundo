@@ -21,8 +21,8 @@ on:
       privacidade:
         description: "Como o vídeo sai no YouTube (só vale com publicar = true)"
         type: choice
-        options: ["unlisted", "public", "private"]
-        default: "unlisted"
+        options: ["private", "unlisted", "public"]
+        default: "private"
       tema:
         description: "Tema específico (deixe vazio para usar o próximo da lista)"
         type: string
@@ -79,7 +79,7 @@ jobs:
           VOZ_TTS_EN: ${{ vars.VOZ_TTS_EN }}
           IDIOMAS: ${{ inputs.idiomas || 'pt,en' }}
           PUBLICAR: ${{ github.event_name == 'schedule' && 'true' || inputs.publicar }}
-          PRIVACIDADE: ${{ github.event_name == 'schedule' && 'public' || inputs.privacidade }}
+          PRIVACIDADE: ${{ github.event_name == 'schedule' && 'private' || inputs.privacidade }}
           TEMA_MANUAL: ${{ inputs.tema }}
         run: python scripts/main.py
 
