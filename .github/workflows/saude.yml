@@ -6,11 +6,11 @@ name: Saúde Automática
 # O código fica na pasta saude/ e não mexe em nada do pipeline de curiosidades.
 
 on:
-  # Horários automáticos: ficam desligados até você aprovar o primeiro teste.
-  # Para ligar, apague o "#" das 3 linhas abaixo.
-  # schedule:
-  #   - cron: "0 12 * * *"   # 09h de Brasília
-  #   - cron: "0 22 * * *"   # 19h de Brasília
+  # Horários automáticos (vídeos sobem PRIVADOS: você aprova cada um no YouTube Studio).
+  # Afastados do "publicar" (09:17) para não disputar a cota do Gemini.
+  schedule:
+    - cron: "41 13 * * *"   # 10:41 de Brasília
+    - cron: "41 22 * * *"   # 19:41 de Brasília
   workflow_dispatch:
     inputs:
       publicar:
