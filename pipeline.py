@@ -45,6 +45,7 @@ CANAIS = {
         "idioma": "portugues do Brasil", "lingua": "pt-BR", "whisper": "pt",
         "estilo": "Narrador brasileiro falando portugues do Brasil, tom animado e curioso, "
                   "ritmo dinamico de video curto para redes sociais.",
+        "voz_reserva": "pt-BR-AntonioNeural",  # Edge-TTS, usada so se o Gemini TTS falhar
         "youtube": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN_YOUTUBE"),
         "colunas": {"status": "status", "url": "url_publicada", "data": "data_publicacao", "erro": "erro",
                     "tentativas": "tentativas", "titulo": "titulo"},
@@ -53,6 +54,7 @@ CANAIS = {
         "idioma": "ingles americano", "lingua": "en", "whisper": "en",
         "estilo": "Energetic American English narrator, curious and upbeat tone, "
                   "fast-paced rhythm for short social media videos.",
+        "voz_reserva": "en-US-AndrewNeural",  # Edge-TTS, usada so se o Gemini TTS falhar
         "youtube": ("YT_EN_CLIENT_ID", "YT_EN_CLIENT_SECRET", "YT_EN_REFRESH_TOKEN"),
         "colunas": {"status": "status_en", "url": "url_en", "data": "data_en", "erro": "erro_en",
                     "tentativas": "tentativas_en", "titulo": "titulo_en"},
@@ -104,6 +106,15 @@ def env(nome):
     return v
 
 
+COTA_DIARIA = "dailyQuotaExhausted"
+
+
+def cota_diaria(texto):
+    """O 429 e de cota diaria (nao volta no mesmo dia)? O de cota por minuto continua com novas tentativas."""
+    t = texto or ""
+    return "PerDay" in t or "per day" in t.lower() or "uploadLimitExceeded" in t or "dailyLimitExceeded" in t
+
+
 def pedir(metodo, url, tentativas=4, espera=5, aceitar=(), **kw):
     """requests com novas tentativas para erros temporarios (429/5xx/rede)."""
     kw.setdefault("timeout", 180)
@@ -119,6 +130,10 @@ def pedir(metodo, url, tentativas=4, espera=5, aceitar=(), **kw):
             continue
         if r.status_code in aceitar or r.ok:
             return r
+        if r.status_code == 429 and cota_diaria(r.text):
+            # cota do DIA esgotada: tentar de novo agora nao adianta (so amanha). Falha na hora para
+            # o chamador passar ao proximo modelo, em vez de perder minutos esperando.
+            raise RuntimeError(f"{url.split('?')[0]} respondeu 429: cota diaria esgotada ({COTA_DIARIA})")
         if r.status_code in (429, 500, 502, 503, 504) and n < tentativas:
             log(f"{url.split('?')[0]} respondeu {r.status_code}, tentando de novo ({n}/{tentativas})")
             time.sleep(espera * n)
@@ -334,6 +349,42 @@ def traduzir(titulo, descricao):
 
 
 def gerar_narracao(texto):
+    """Voz do Gemini TTS; se ele falhar (cota, erro, audio vazio), usa o Edge-TTS (gratis) para nao perder o video."""
+    try:
+        return narracao_gemini(texto)
+    except Exception as e:  # noqa: BLE001
+        log(f"aviso: Gemini TTS falhou ({str(e)[:200]}): usando a voz de reserva (Edge-TTS)")
+        return narracao_edge(texto)
+
+
+def narracao_edge(texto):
+    import asyncio
+    import subprocess
+
+    import edge_tts
+
+    voz = CFG["voz_reserva"]
+    mp3, arq = work / "narracao_edge.mp3", work / "narracao.wav"
+
+    async def sintetizar():
+        await edge_tts.Communicate(texto, voz, rate="+5%").save(str(mp3))
+
+    asyncio.run(sintetizar())
+    r = subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(mp3),
+                        "-ac", "1", "-ar", "48000", str(arq)], capture_output=True, text=True)
+    if r.returncode != 0 or not arq.exists():
+        raise RuntimeError("Edge-TTS: nao consegui converter o audio: " + r.stderr[-300:])
+    with open(arq, "rb") as f:
+        cab = f.read(44)
+    taxa = struct.unpack("<I", cab[28:32])[0] or 96000
+    duracao = round((arq.stat().st_size - 44) / taxa, 2)
+    if duracao < 3:
+        raise RuntimeError(f"narracao de reserva muito curta ({duracao} s)")
+    log(f"narracao (reserva Edge-TTS, voz {voz}): {duracao} s")
+    return arq, duracao
+
+
+def narracao_gemini(texto):
     corpo = {
         "model": MODELO_VOZ,
         "input": [{"type": "user_input", "content": [{"type": "text", "text": texto,
@@ -371,10 +422,23 @@ def escolher_clipes(termos, assunto, duracao):
     if not assunto:
         cont = collections.Counter(w for t in termos for w in {w for w in t.split() if len(w) > 2 and w not in GENERICAS})
         assunto = cont.most_common(1)[0][0] if cont else ""
-    palavras_assunto = [w for w in assunto.split() if len(w) > 2]
+    # "the sun" -> ["sun"]: palavras genericas ("the", "and"...) nao aparecem nas tags e derrubavam o filtro
+    palavras_assunto = [w for w in assunto.split() if len(w) > 2 and w not in GENERICAS] \
+        or [w for w in assunto.split() if len(w) > 2]
+
+    def contem(texto, w):
+        """Palavra inteira, com plural: "sun" casa com "sun", mas nao com "sunlight" nem "sunset"."""
+        return re.search(rf"\b{re.escape(w)}(?:s|es)?\b", texto) is not None
 
     def tem_assunto(texto):
-        return bool(palavras_assunto) and all(w in texto for w in palavras_assunto)
+        return bool(palavras_assunto) and all(contem(texto, w) for w in palavras_assunto)
+
+    def nota(tags, palavras_termo):
+        """Quanto o clipe mostra o que a cena pede: assunto entre as 3 primeiras tags vale mais,
+        depois assunto em qualquer tag, depois cada palavra do termo de busca encontrada nas tags."""
+        todas = " ".join(tags)
+        return (3 * tem_assunto(" ".join(tags[:3])) + 2 * tem_assunto(todas)
+                + sum(1 for w in palavras_termo if contem(todas, w)))
 
     def melhor_arquivo(h):
         vs = [v for v in (h.get("videos") or {}).values() if v and v.get("url") and v.get("width") and v.get("height")]
@@ -398,15 +462,16 @@ def escolher_clipes(termos, assunto, duracao):
             if not arq:
                 continue
             vistos.add(h["id"])
-            c = {"url": arq[0], "vertical": arq[1], "termo": idx, "pos": pos}
-            if tem_assunto(" ".join(tags[:3])):
+            c = {"url": arq[0], "vertical": arq[1], "termo": idx, "pos": pos, "nota": nota(tags, palavras)}
+            if tem_assunto(" ".join(tags)):
                 principais.append(c)
-            elif any(w in " ".join(tags) for w in palavras):
+            elif any(contem(" ".join(tags), w) for w in palavras):
                 reserva.append(c)
 
     def ordenar(lista):
         por_termo = collections.OrderedDict()
-        for c in sorted(lista, key=lambda c: (-c["vertical"], c["pos"])):
+        # o mais fiel primeiro; entre notas iguais, vertical e depois a ordem do Pixabay
+        for c in sorted(lista, key=lambda c: (-c["nota"], -c["vertical"], c["pos"])):
             por_termo.setdefault(c["termo"], []).append(c)
         filas, saida = list(por_termo.values()), []
         while any(filas):
@@ -421,7 +486,8 @@ def escolher_clipes(termos, assunto, duracao):
         escolhidos = (escolhidos + ordenar(reserva))[:max(3, min(alvo, len(escolhidos) + len(reserva)))]
     if len(escolhidos) < 2:
         raise RuntimeError(f'Pixabay devolveu poucos videos de "{assunto}" ({len(escolhidos)}) para: {", ".join(termos)}')
-    log(f'assunto "{assunto}": {len(principais)} clipes principais, usando {len(escolhidos)}')
+    log(f'assunto "{assunto}" ({" ".join(palavras_assunto)}): {len(principais)} clipes principais, '
+        f'{len(reserva)} de reserva, usando {len(escolhidos)} (notas: {[c["nota"] for c in escolhidos]})')
     return [c["url"] for c in escolhidos]
 
 
@@ -605,7 +671,7 @@ def main():
 
     momento = agora()
     # limite diario do YouTube/Gemini nao e culpa da curiosidade: nao conta tentativa, tenta no proximo horario
-    limite = any(x in erro for x in ("uploadLimitExceeded", "quotaExceeded", "dailyLimitExceeded"))
+    limite = any(x in erro for x in ("uploadLimitExceeded", "quotaExceeded", "dailyLimitExceeded", COTA_DIARIA))
     if limite:
         log("limite diario atingido: a linha continua na fila sem contar tentativa")
     tentativas = linha["_tent"] + (0 if limite else 1)
