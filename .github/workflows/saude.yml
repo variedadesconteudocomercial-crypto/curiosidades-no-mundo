@@ -1,0 +1,109 @@
+name: Saúde Automática
+
+# Gerador de Shorts de saúde (PT e EN). Usa os MESMOS secrets do workflow "publicar.yml" deste repositório:
+#   PT (Curiosidades no Mundo): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN_YOUTUBE
+#   EN (World Curiosities):     YT_EN_CLIENT_ID, YT_EN_CLIENT_SECRET, YT_EN_REFRESH_TOKEN
+# O código fica na pasta saude/ e não mexe em nada do pipeline de curiosidades.
+
+on:
+  # Horários automáticos: ficam desligados até você aprovar o primeiro teste.
+  # Para ligar, apague o "#" das 3 linhas abaixo.
+  # schedule:
+  #   - cron: "0 12 * * *"   # 09h de Brasília
+  #   - cron: "0 22 * * *"   # 19h de Brasília
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar no YouTube? (false = só gera os vídeos para você conferir)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+      privacidade:
+        description: "Como o vídeo sai no YouTube (só vale com publicar = true)"
+        type: choice
+        options: ["unlisted", "public", "private"]
+        default: "unlisted"
+      tema:
+        description: "Tema específico (deixe vazio para usar o próximo da lista)"
+        type: string
+        required: false
+        default: ""
+      idiomas:
+        description: "Idiomas a gerar"
+        type: choice
+        options: ["pt,en", "pt", "en"]
+        default: "pt,en"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: saude-automatica
+  cancel-in-progress: false
+
+jobs:
+  gerar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: saude
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar FFmpeg e fontes
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Gerar (e publicar) os vídeos
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODELO: ${{ vars.GEMINI_MODELO }}
+          PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+          # Canal PT: mesmos secrets que o publicar.yml usa para o Curiosidades no Mundo
+          YT_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN_YOUTUBE }}
+          # Canal EN: mesmos secrets que o publicar.yml usa para o World Curiosities
+          YT_EN_CLIENT_ID: ${{ secrets.YT_EN_CLIENT_ID }}
+          YT_EN_CLIENT_SECRET: ${{ secrets.YT_EN_CLIENT_SECRET }}
+          YT_EN_REFRESH_TOKEN: ${{ secrets.YT_EN_REFRESH_TOKEN }}
+          VOZ_TTS: ${{ vars.VOZ_TTS }}
+          VOZ_TTS_EN: ${{ vars.VOZ_TTS_EN }}
+          IDIOMAS: ${{ inputs.idiomas || 'pt,en' }}
+          PUBLICAR: ${{ github.event_name == 'schedule' && 'true' || inputs.publicar }}
+          PRIVACIDADE: ${{ github.event_name == 'schedule' && 'public' || inputs.privacidade }}
+          TEMA_MANUAL: ${{ inputs.tema }}
+        run: python scripts/main.py
+
+      - name: Guardar os vídeos para conferir
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: saude-${{ github.run_number }}
+          path: |
+            saude/saida/pt/video.mp4
+            saude/saida/pt/roteiro.json
+            saude/saida/pt/legenda.srt
+            saude/saida/en/video.mp4
+            saude/saida/en/roteiro.json
+            saude/saida/en/legenda.srt
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Salvar progresso no repositório
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add estado.json historico.csv 2>/dev/null || true
+          git diff --cached --quiet && exit 0
+          git commit -m "saude: progresso $(date -u +%F_%H%M)"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
