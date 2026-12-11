@@ -5,8 +5,10 @@ name: publicar
 # e atualiza a planilha. Um canal sem os segredos configurados e pulado sem erro.
 # Tambem pode ser rodado na mao: Actions > publicar > Run workflow.
 on:
-  schedule:
-    - cron: "17 */6 * * *"   # UTC: 00:17, 06:17, 12:17, 18:17 (21:17, 03:17, 09:17, 15:17 em Brasilia)
+  # O agendamento do proprio GitHub atrasava horas e pulava execucoes. Agora quem dispara e o
+  # cron-job.org (03:17, 09:17, 15:17 e 21:17 de Brasilia) pela API (workflow_dispatch).
+  # schedule:
+  #   - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       canal:
